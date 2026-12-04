@@ -6,7 +6,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "node \"/Users/cuiyukun/code/py/lc-agent/.agents/skills/comet/scripts/comet-hook-router.mjs\" --platform \"codex\" --project-root \"/Users/cuiyukun/code/py/lc-agent\""
+            "command": "node -e \"const r=require('node:child_process').spawnSync(process.execPath,JSON.parse(Buffer.from('WyIvVXNlcnMvY3VpeXVrdW4vY29kZS9weS9sYy1hZ2VudC8uYWdlbnRzL3NraWxscy9jb21ldC9zY3JpcHRzL2NvbWV0LWhvb2stcm91dGVyLm1qcyIsIi0tcGxhdGZvcm0iLCJjb2RleCIsIi0tcHJvamVjdC1yb290IiwiL1VzZXJzL2N1aXl1a3VuL2NvZGUvcHkvbGMtYWdlbnQiXQ==','base64').toString()),{stdio:'inherit'});process.exit(r.status??1)\""
           }
         ]
       }
