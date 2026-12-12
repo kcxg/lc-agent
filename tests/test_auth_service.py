@@ -64,6 +64,16 @@ def test_embed_token_is_short_lived_and_marked(auth_service):
     assert auth_service.is_embed_token(token) is True
 
 
+def test_each_embed_token_is_a_new_one(auth_service):
+    """连续签发也各不相同：调用方每点一次换一个新的，拿到的不能是同一个串。"""
+    tokens = {
+        auth_service.create_embed_token(user_id="u123", username="alice", role="admin")
+        for _ in range(5)
+    }
+
+    assert len(tokens) == 5
+
+
 def test_login_token_is_not_an_embed_token(auth_service):
     """登录 token 不带 embed 标记：它才是可以换取短期 token 的那一个。"""
     token = auth_service.create_token(user_id="u123", username="alice", role="admin")

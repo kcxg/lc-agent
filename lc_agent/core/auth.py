@@ -58,6 +58,8 @@ class AuthService:
             "username": username,
             "role": role,
             "exp": datetime.now(timezone.utc) + expire,
+            # 每次签发都是一个新的 token：只有账号和秒级的过期时间时，同一秒内签出的会一模一样
+            "jti": secrets.token_urlsafe(8),
         }
         if scope is not None:
             payload["scope"] = scope
