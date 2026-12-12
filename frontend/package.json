@@ -29,6 +29,7 @@
     "test:chat-http-ui": "node scripts/check-chat-http-ui-contract.mjs",
     "test:chat-empty-state": "node scripts/check-chat-empty-state-contract.mjs",
     "test:auth": "node scripts/check-auth-contract.mjs",
+    "test:embed-token": "node scripts/check-embed-token-contract.mjs",
     "test:subagent-reducers": "node scripts/check-subagent-reducers-contract.mjs",
     "test:agent-editor-general-purpose": "node scripts/check-agent-editor-general-purpose-contract.mjs",
     "test:tool-cards": "node scripts/check-tool-cards-contract.mjs",

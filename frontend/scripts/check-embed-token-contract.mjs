@@ -1,0 +1,94 @@
+import { readFileSync } from 'node:fs'
+import { dirname, join } from 'node:path'
+import { fileURLToPath, pathToFileURL } from 'node:url'
+
+const root = dirname(dirname(fileURLToPath(import.meta.url)))
+const read = path => readFileSync(join(root, path), 'utf8')
+
+const files = {
+  main: read('src/main.ts'),
+  embedToken: read('src/embedToken.ts'),
+  authStore: read('src/stores/auth.ts'),
+}
+
+const failures = []
+function expectIncludes(name, content, expected) {
+  if (!content.includes(expected)) failures.push(`${name} 缺少: ${expected}`)
+}
+function expectMatch(name, content, pattern, message) {
+  if (!pattern.test(content)) failures.push(`${name} ${message}`)
+}
+function expectEqual(name, actual, expected) {
+  if (JSON.stringify(actual) !== JSON.stringify(expected)) {
+    failures.push(`${name}: 期望 ${JSON.stringify(expected)}，实际 ${JSON.stringify(actual)}`)
+  }
+}
+
+// 结构：创建应用之前取走地址里的 token，并用 replaceState 换掉地址（不触发路由跳转）
+expectIncludes('main.ts', files.main, "import { consumeEmbedToken } from './embedToken'")
+expectMatch(
+  'main.ts',
+  files.main,
+  /consumeEmbedToken\([\s\S]*?\n\)\n\s*\nconst app = createApp\(App\)/,
+  '应在创建应用之前调用 consumeEmbedToken',
+)
+expectIncludes('main.ts', files.main, 'window.history.replaceState(')
+expectIncludes('main.ts', files.main, 'window.location.hash')
+expectIncludes('main.ts', files.main, 'window.localStorage')
+// 存储的键要与登录态读取的是同一个，否则取走的 token 没人用
+expectIncludes('embedToken.ts', files.embedToken, "export const TOKEN_KEY = 'token'")
+expectIncludes('auth.ts', files.authStore, "localStorage.getItem('token')")
+
+// 直接执行取 token 的逻辑，确认各种地址形态都处理对
+let embedToken
+try {
+  embedToken = await import(pathToFileURL(join(root, 'src/embedToken.ts')).href)
+} catch (e) {
+  failures.push(`embedToken.ts 无法执行: ${e.message}`)
+}
+
+if (embedToken) {
+  const run = (hash, { writable = true } = {}) => {
+    const calls = { stored: [], replacedWith: [] }
+    const storage = {
+      setItem(key, value) {
+        if (!writable) throw new Error('SecurityError')
+        calls.stored.push([key, value])
+      },
+    }
+    const token = embedToken.consumeEmbedToken(hash, storage, next => calls.replacedWith.push(next))
+    return { token, ...calls }
+  }
+
+  // 常规：#/c/<会话 id>?token=<短期 token>
+  expectEqual('常规地址', run('#/c/s-1?token=t1'), {
+    token: 't1', stored: [['token', 't1']], replacedWith: ['#/c/s-1'],
+  })
+
+  // token 不在末尾、前后还有别的参数：其余参数原样保留，顺序不变
+  expectEqual('token 在最前', run('#/c/s-1?token=t1&x=1').replacedWith, ['#/c/s-1?x=1'])
+  expectEqual('token 在最后', run('#/c/s-1?x=1&token=t1').replacedWith, ['#/c/s-1?x=1'])
+  expectEqual('token 在中间', run('#/c/s-1?x=1&token=t1&y=2').replacedWith, ['#/c/s-1?x=1&y=2'])
+
+  // 没带 token 的地址一动不动：不写存储，也不换地址
+  for (const hash of ['', '#/', '#/c/s-1', '#/c/s-1?x=1', '#/c/s-1?tokens=t1', '#/c/s-1?token=']) {
+    expectEqual(`不带 token 的地址 ${JSON.stringify(hash)}`, run(hash), {
+      token: null, stored: [], replacedWith: [],
+    })
+  }
+
+  // 浏览器不让写本地存储：照样取走并换掉地址，不抛错（按未登录启动）
+  expectEqual('本地存储不可写', run('#/c/s-1?token=t1', { writable: false }), {
+    token: 't1', stored: [], replacedWith: ['#/c/s-1'],
+  })
+
+  // 取出的 token 是解码后的值
+  expectEqual('URL 编码的 token', run('#/c/s-1?token=a%2Bb').token, 'a+b')
+}
+
+if (failures.length > 0) {
+  console.error('嵌入登录态前端契约测试失败:')
+  for (const failure of failures) console.error(`- ${failure}`)
+  process.exit(1)
+}
+console.log('嵌入登录态前端契约测试通过')
