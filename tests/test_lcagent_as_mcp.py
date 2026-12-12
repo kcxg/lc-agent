@@ -13,6 +13,7 @@ from lc_agent.db.models import AgentPresetDB
 from lc_agent.db.models_auth import User
 from lc_agent.lcagent_as_mcp import mount_lcagent_as_mcp
 from lc_agent.lcagent_as_mcp import runner as mcp_runner
+from lc_agent.lcagent_as_mcp.server import SESSION_ID_META_KEY
 from lc_agent.lcagent_as_mcp.service_user import ensure_service_user
 from lc_agent.lcagent_as_mcp.tool_builder import (
     INVOKE_TOOL_NAME,
@@ -232,7 +233,7 @@ def test_mcp_invoke_tool(mcp_env, monkeypatch):
     async def fake_run(engine, preset_id, prompt):
         captured["preset_id"] = preset_id
         captured["prompt"] = prompt
-        return "最终结果文本", None
+        return "最终结果文本", None, "session-xyz"
 
     monkeypatch.setattr(mcp_runner, "run_agent_once", fake_run)
 
@@ -249,6 +250,45 @@ def test_mcp_invoke_tool(mcp_env, monkeypatch):
         assert captured["preset_id"] == "p-search"
         assert "langgraph" in captured["prompt"]
 
+    # 成功结果带回这次运行的会话 id：调用方据此给出回到会话的链接
+    assert call.json()["result"]["_meta"] == {SESSION_ID_META_KEY: "session-xyz"}
+
+
+def test_mcp_invoke_error_carries_no_session_meta(mcp_env, monkeypatch):
+    """运行失败时不回传会话 id：失败的运行没有可回看的结论。"""
+    app, db_url = mcp_env
+
+    async def fake_run(engine, preset_id, prompt):
+        return "", "执行出错", "session-xyz"
+
+    monkeypatch.setattr(mcp_runner, "run_agent_once", fake_run)
+
+    with TestClient(app) as client:
+        call = client.post("/mcp", json=_rpc("tools/call", 1, {
+            "name": INVOKE_TOOL_NAME,
+            "arguments": {"agent_name": "search", "prompt": "x"},
+        }), headers=MCP_HEADERS)
+        assert call.status_code == 200
+        result = call.json()["result"]
+        assert result["content"][0]["text"] == "错误: 执行出错"
+        assert "_meta" not in result
+
+
+@pytest.mark.parametrize("arguments", [
+    {"name": LIST_TOOL_NAME, "arguments": {}},
+    {"name": INVOKE_TOOL_NAME, "arguments": {"agent_name": "not_exist", "prompt": "x"}},
+    {"name": INVOKE_TOOL_NAME, "arguments": {"prompt": "缺名字"}},
+    {"name": INVOKE_TOOL_NAME, "arguments": {"agent_name": "search"}},
+    {"name": "lcagent__not_exist", "arguments": {"prompt": "x"}},
+], ids=["directory", "unknown-agent", "missing-agent-name", "missing-prompt", "unknown-tool"])
+def test_mcp_other_replies_carry_no_session_meta(mcp_env, arguments):
+    """只有 invoke 成功才带 _meta：目录、参数错误、agent 不存在、未知工具都是普通文本结果。"""
+    app, _ = mcp_env
+    with TestClient(app) as client:
+        call = client.post("/mcp", json=_rpc("tools/call", 1, arguments), headers=MCP_HEADERS)
+        assert call.status_code == 200
+        assert "_meta" not in call.json()["result"]
+
 
 def test_mcp_invoke_directory_key_without_description(mcp_env, monkeypatch):
     """按目录里的 agent 名调用成功（委派描述为空时兜底显示名不影响调用）。"""
@@ -257,7 +297,7 @@ def test_mcp_invoke_directory_key_without_description(mcp_env, monkeypatch):
 
     async def fake_run(engine, preset_id, prompt):
         captured["preset_id"] = preset_id
-        return "ok", None
+        return "ok", None, "session-xyz"
 
     monkeypatch.setattr(mcp_runner, "run_agent_once", fake_run)
 
@@ -268,6 +308,7 @@ def test_mcp_invoke_directory_key_without_description(mcp_env, monkeypatch):
         }), headers=MCP_HEADERS)
         assert call.status_code == 200
         assert call.json()["result"]["content"][0]["text"] == "ok"
+        assert call.json()["result"]["_meta"] == {SESSION_ID_META_KEY: "session-xyz"}
         assert captured["preset_id"] == "p-cn"
 
 
@@ -396,6 +437,7 @@ async def test_run_agent_once_bypasses_permissions(monkeypatch):
             pass
 
         async def create(self, **kwargs):
+            captured["created_session"] = kwargs
             return None
 
     captured = {}
@@ -412,9 +454,55 @@ async def test_run_agent_once_bypasses_permissions(monkeypatch):
     monkeypatch.setattr(mcp_runner, "SessionRepository", _Repo)
     monkeypatch.setattr(ar.AgentRunService, "run", fake_run)
 
-    output, error = await mcp_runner.run_agent_once(
+    output, error, session_id = await mcp_runner.run_agent_once(
         engine=object(), preset_id="p-search", prompt="hi"
     )
     assert error is None
     assert output == "ok"
     assert captured["bypass_permissions"] is True
+    # 会话 id 是先建的那个会话的，运行时用的也是它
+    assert session_id == captured["created_session"]["id"] == captured["session_id"]
+
+
+@pytest.mark.asyncio
+async def test_run_agent_once_returns_session_id_when_the_run_fails(monkeypatch):
+    """运行失败也带着会话 id：会话先建后跑，调用方拿到的是同一个。"""
+    from lc_agent.lcagent_as_mcp import runner as mcp_runner
+    from lc_agent.server import agent_runner as ar
+
+    class _User:
+        id = "svc-user"
+
+    class _DB:
+        async def get(self, model, pk):
+            return None
+
+        async def close(self):
+            pass
+
+    class _Repo:
+        def __init__(self, db):
+            pass
+
+        async def create(self, **kwargs):
+            captured["created_session"] = kwargs
+
+    captured = {}
+
+    async def fake_run(self, **kwargs):
+        return ar.AgentRunResult(final_output="", error="boom")
+
+    async def fake_ensure_service_user(db):
+        return _User()
+
+    monkeypatch.setattr(mcp_runner, "get_business_async_session", lambda: _DB())
+    monkeypatch.setattr(mcp_runner, "ensure_service_user", fake_ensure_service_user)
+    monkeypatch.setattr(mcp_runner, "SessionRepository", _Repo)
+    monkeypatch.setattr(ar.AgentRunService, "run", fake_run)
+
+    output, error, session_id = await mcp_runner.run_agent_once(
+        engine=object(), preset_id="p-search", prompt="hi"
+    )
+
+    assert (output, error) == ("", "boom")
+    assert session_id == captured["created_session"]["id"]

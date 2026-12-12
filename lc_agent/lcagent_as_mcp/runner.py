@@ -1,4 +1,4 @@
-"""执行一次 agent run，返回最终文本。
+"""执行一次 agent run，返回最终文本与这次运行的会话 id。
 
 复用现有执行链路（AgentRunService，chat 与定时任务同款），
 不自己拼 LLM 调用。一次 tools/call = 一次独立运行 = 一个新会话（§3.6 非目标）。
@@ -18,9 +18,10 @@ async def run_agent_once(
     engine,
     preset_id: str,
     prompt: str,
-) -> tuple[str, str | None]:
-    """跑一次指定 agent，返回 (最终输出, 错误)。
+) -> tuple[str, str | None, str]:
+    """跑一次指定 agent，返回 (最终输出, 错误, 会话 id)。
 
+    会话先建后跑，所以成败都带着会话 id：调用方据此给出回到这次会话的链接。
     调用归属服务用户 lcagent_as_mcp_user（§3.5），用量记它头上；
     不查 UserAgentAccess 白名单——服务用户是系统账号，
     暴露与否由 tool_builder 的两道过滤决定。
@@ -59,5 +60,5 @@ async def run_agent_once(
         server_logger.error(
             "lcagent_as_mcp: agent「%s」执行失败: %s", preset_id, result.error
         )
-        return "", result.error
-    return result.final_output, None
+        return "", result.error, session_id
+    return result.final_output, None, session_id

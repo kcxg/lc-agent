@@ -4,6 +4,8 @@
 FastMCP 的价值是"从静态函数签名自动生成 inputSchema"，
 lc-agent 的工具是数据库驱动的动态集合，没有静态函数可反射，该价值归零。
 协议正确性、能力协商、错误处理、JSON-RPC 封装全部由官方 SDK 保证。
+
+invoke 调用成功时，结果里带这次运行的会话 id（见 SESSION_ID_META_KEY）。
 """
 
 from mcp import types
@@ -20,6 +22,8 @@ from lc_agent.lcagent_as_mcp.tool_builder import (
 )
 
 SERVER_NAME = "lc-agent"
+# tools/call 成功结果的 _meta 里放会话 id 的键：调用方据此拼出回到这次会话的页面地址
+SESSION_ID_META_KEY = "lc_session_id"
 
 
 def _text(message: str) -> list[types.TextContent]:
@@ -36,7 +40,9 @@ def build_mcp_server(engine) -> Server:
         return await build_tools()
 
     @server.call_tool()
-    async def call_tool(name: str, arguments: dict) -> list[types.TextContent]:
+    async def call_tool(
+        name: str, arguments: dict
+    ) -> list[types.TextContent] | types.CallToolResult:
         if name == LIST_TOOL_NAME:
             # 目录工具：实时查库，新增 agent 立即可见，客户端无需重连
             presets = await list_exposable_presets()
@@ -64,9 +70,13 @@ def build_mcp_server(engine) -> Server:
                 f"当前可用 agent：\n{directory or '（无）'}"
             )
 
-        output, error = await runner.run_agent_once(engine, preset.id, prompt)
+        output, error, session_id = await runner.run_agent_once(engine, preset.id, prompt)
         if error:
             return _text(f"错误: {error}")
-        return _text(output or "（agent 无文本输出）")
+        # 只有成功才回传会话 id：失败的运行没有可回看的结论
+        return types.CallToolResult(
+            content=_text(output or "（agent 无文本输出）"),
+            _meta={SESSION_ID_META_KEY: session_id},
+        )
 
     return server
