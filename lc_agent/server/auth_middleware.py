@@ -14,7 +14,7 @@ def get_auth_service(request: Request) -> AuthService:
     return svc
 
 
-def _extract_token(request: Request) -> str | None:
+def extract_token(request: Request) -> str | None:
     auth_header = request.headers.get("authorization", "")
     if auth_header.startswith("Bearer "):
         return auth_header[7:]
@@ -37,7 +37,7 @@ async def get_current_user(
         request.state.current_user = anon
         return anon
 
-    token = _extract_token(request)
+    token = extract_token(request)
     if not token:
         raise HTTPException(status_code=401, detail="认证失败")
 

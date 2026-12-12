@@ -3,8 +3,13 @@ from pydantic import BaseModel
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from lc_agent.core.auth import EMBED_TOKEN_EXPIRE_HOURS
 from lc_agent.db.models_auth import User
-from lc_agent.server.auth_middleware import get_auth_service, get_current_user
+from lc_agent.server.auth_middleware import (
+    extract_token,
+    get_auth_service,
+    get_current_user,
+)
 from lc_agent.server.dependencies import get_db_session
 
 router = APIRouter(prefix="/auth", tags=["auth"])
@@ -36,6 +41,24 @@ async def login(body: LoginRequest, request: Request, db: AsyncSession = Depends
             "username": user.username,
             "role": user.role,
         },
+    }
+
+
+@router.post("/embed-token")
+async def embed_token(request: Request, user: User = Depends(get_current_user)):
+    """用登录态换一个短期 token：别的系统把本系统的页面嵌进去时，用它带上登录态。
+
+    换来的 token 权限与当前登录相同，EMBED_TOKEN_EXPIRE_HOURS 小时后失效。
+    只认登录 token：拿短期 token 来换等于无限续期，直接拒绝。
+    """
+    auth_service = get_auth_service(request)
+    if auth_service.is_embed_token(extract_token(request) or ""):
+        raise HTTPException(status_code=403, detail="短期 token 不能换取新的 token")
+    return {
+        "token": auth_service.create_embed_token(
+            user_id=user.id, username=user.username, role=user.role
+        ),
+        "expires_in": EMBED_TOKEN_EXPIRE_HOURS * 3600,
     }
 
 

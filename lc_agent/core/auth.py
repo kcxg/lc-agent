@@ -4,6 +4,11 @@ from datetime import datetime, timedelta, timezone
 import bcrypt
 from jose import JWTError, jwt
 
+# 嵌入短期 token 的有效期（小时）
+EMBED_TOKEN_EXPIRE_HOURS = 2
+# 短期 token 在 payload 里的标记：权限与登录 token 相同，但不能再拿它换取新的 token
+EMBED_TOKEN_SCOPE = "embed"
+
 
 class AuthService:
     def __init__(self, secret: str, token_expire_days: int = 7):
@@ -19,13 +24,43 @@ class AuthService:
         return bcrypt.checkpw(plain.encode("utf-8"), hashed.encode("utf-8"))
 
     def create_token(self, *, user_id: str, username: str, role: str) -> str:
-        expire = datetime.now(timezone.utc) + timedelta(days=self._token_expire_days)
+        expire = timedelta(days=self._token_expire_days)
+        return self._encode(user_id=user_id, username=username, role=role, expire=expire)
+
+    def create_embed_token(self, *, user_id: str, username: str, role: str) -> str:
+        """短期 token：别的系统把本系统的页面嵌进去时，用它带上登录态。
+
+        这个 token 会交到浏览器手里（放在页面地址的 # 之后），所以只活 EMBED_TOKEN_EXPIRE_HOURS
+        小时，到期即失效，不能续。
+        """
+        expire = timedelta(hours=EMBED_TOKEN_EXPIRE_HOURS)
+        return self._encode(
+            user_id=user_id, username=username, role=role, expire=expire,
+            scope=EMBED_TOKEN_SCOPE,
+        )
+
+    def is_embed_token(self, token: str) -> bool:
+        """token 是否是短期 token（验签通过且带着 embed 标记）。"""
+        payload = self.decode_token(token)
+        return bool(payload) and payload.get("scope") == EMBED_TOKEN_SCOPE
+
+    def _encode(
+        self,
+        *,
+        user_id: str,
+        username: str,
+        role: str,
+        expire: timedelta,
+        scope: str | None = None,
+    ) -> str:
         payload = {
             "sub": user_id,
             "username": username,
             "role": role,
-            "exp": expire,
+            "exp": datetime.now(timezone.utc) + expire,
         }
+        if scope is not None:
+            payload["scope"] = scope
         return jwt.encode(payload, self._secret, algorithm="HS256")
 
     def decode_token(self, token: str) -> dict | None:
