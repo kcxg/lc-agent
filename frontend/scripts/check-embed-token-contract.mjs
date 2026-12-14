@@ -18,20 +18,26 @@ function expectIncludes(name, content, expected) {
 function expectMatch(name, content, pattern, message) {
   if (!pattern.test(content)) failures.push(`${name} ${message}`)
 }
+function expectNotMatch(name, content, pattern, message) {
+  if (pattern.test(content)) failures.push(`${name} ${message}`)
+}
 function expectEqual(name, actual, expected) {
   if (JSON.stringify(actual) !== JSON.stringify(expected)) {
     failures.push(`${name}: 期望 ${JSON.stringify(expected)}，实际 ${JSON.stringify(actual)}`)
   }
 }
 
-// 结构：创建应用之前取走地址里的 token，并用 replaceState 换掉地址（不触发路由跳转）
+// 结构：先取走地址里的 token（replaceState 换地址，不触发路由跳转），再加载路由模块——
+// router 静态 import 会被提升到取 token 之前，其初始导航又把带 token 的地址写回地址栏
+// （2026-12-14 生产实测发现），所以 router 必须在取走 token 之后动态 import
 expectIncludes('main.ts', files.main, "import { consumeEmbedToken } from './embedToken'")
 expectMatch(
   'main.ts',
   files.main,
-  /consumeEmbedToken\([\s\S]*?\n\)\n\s*\nconst app = createApp\(App\)/,
-  '应在创建应用之前调用 consumeEmbedToken',
+  /consumeEmbedToken\([\s\S]*?\n\)\n\s*\nconst \[\{ default: router \}\] = await Promise\.all\(\[import\('\.\/router'\)\]\)/,
+  '应在取走 token 之后动态加载 router',
 )
+expectNotMatch('main.ts', files.main, /^import router from ['"]\.\/router['"]/m, 'router 不能静态 import（会被提升到取 token 之前）')
 expectIncludes('main.ts', files.main, 'window.history.replaceState(')
 expectIncludes('main.ts', files.main, 'window.location.hash')
 expectIncludes('main.ts', files.main, 'window.localStorage')
