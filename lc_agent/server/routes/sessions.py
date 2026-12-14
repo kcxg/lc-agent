@@ -6,6 +6,7 @@ from lc_agent.core.engine_helpers.content_helpers import blocks_to_display_text
 from lc_agent.db.models_auth import User
 from lc_agent.db.repository import ChatUiMessageRepository, SessionRepository
 from lc_agent.server.auth_middleware import get_current_user
+from lc_agent.lcagent_as_mcp.service_user import is_mcp_session_owner
 from lc_agent.server.dependencies import get_db_session
 from lc_agent.utils.loggers import server_logger
 
@@ -50,6 +51,19 @@ def _check_session_access(sess, user: User) -> None:
         raise HTTPException(status_code=403, detail="权限不足")
 
 
+async def _check_session_read_access(sess, user: User, db: AsyncSession) -> None:
+    """读类访问：比 _check_session_access 多一条放行——MCP 服务用户名下的会话
+    （告警分析网关每次 MCP 调用产生的分析会话）没有真人主人，任何登录用户都可读。
+    改名、删除、压缩等写操作仍然只限本人（_check_session_access）。"""
+    if user.id == "__anonymous__":
+        return
+    if sess.user_id == user.id:
+        return
+    if await is_mcp_session_owner(db, sess.user_id):
+        return
+    _check_session_access(sess, user)
+
+
 @router.get("/sessions")
 async def list_sessions(
     user: User = Depends(get_current_user),
@@ -66,6 +80,12 @@ async def list_sessions(
             days=days,
             include_session_id=include_session_id,
         )
+    # 指名要的会话不在列表里（别人的 MCP 分析会话）时补上它：告警分析网关分享的
+    # 链接直接打开 /#/c/<id>，页面要靠这条把它水合进来
+    if include_session_id and not any(s.id == include_session_id for s in sessions):
+        sess = await repo.get_by_id(include_session_id)
+        if sess is not None and await is_mcp_session_owner(db, sess.user_id):
+            sessions.append(sess)
     return [serialize_session(s) for s in sessions]
 
 
@@ -193,7 +213,7 @@ async def get_session_messages(
     sess = await repo.get_by_id(session_id)
     if sess is None:
         raise HTTPException(status_code=404, detail="Session not found")
-    _check_session_access(sess, user)
+    await _check_session_read_access(sess, user, db)
 
     msg_repo = ChatUiMessageRepository(db)
     total = await msg_repo.count_by_session(session_id)
@@ -305,7 +325,7 @@ async def get_message_traces(
     sess = await repo.get_by_id(session_id)
     if sess is None:
         raise HTTPException(status_code=404, detail="Session not found")
-    _check_session_access(sess, user)
+    await _check_session_read_access(sess, user, db)
 
     msg_repo = ChatUiMessageRepository(db)
     msg = await msg_repo.get_by_id(message_id)

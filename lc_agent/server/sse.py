@@ -187,7 +187,11 @@ async def _check_sse_auth(request: Request, thread_id: str) -> JSONResponse | No
                     # 无主会话（user_id=""）：只有单机模式可进，登录用户一律拒绝
                     return JSONResponse(status_code=403, content={"detail": "权限不足"})
                 elif session_meta.user_id != user.id:
-                    return JSONResponse(status_code=403, content={"detail": "权限不足"})
+                    # MCP 服务用户名下的分析会话没有真人主人，任何登录用户都可以
+                    # 读与续聊（见 routes/sessions.py 的 _check_session_read_access）
+                    from lc_agent.lcagent_as_mcp.service_user import is_mcp_session_owner
+                    if not await is_mcp_session_owner(_db, session_meta.user_id):
+                        return JSONResponse(status_code=403, content={"detail": "权限不足"})
         finally:
             await _db.close()
 

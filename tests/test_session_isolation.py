@@ -98,3 +98,90 @@ async def test_admin_cannot_see_others_sessions(setup):
     # admin 删 alice 会话 → 403（返回 204 才算删掉）
     resp = await client.delete(f"/api/sessions/{sid}", headers=boss_h)
     assert resp.status_code == 403
+
+
+# ---------- MCP 会话：告警分析网关的分析会话对所有登录用户开放只读与续聊 ----------
+
+
+@pytest_asyncio.fixture
+async def mcp_shared(setup, tmp_path):
+    """建一个 MCP 服务用户名下的分析会话（告警分析网关每次 MCP 调用都会建一个）。"""
+    import lc_agent.db.models  # noqa: F401 — register SessionMeta table
+    from lc_agent.lcagent_as_mcp.service_user import ensure_service_user
+    from lc_agent.db.repository import SessionRepository
+    from lc_agent.db.engine import get_business_async_session
+
+    client, alice_token, bob_token, _ = setup
+    # 消息接口在读到会话后会走 checkpointer 加载历史：测试应用没有引擎，
+    # 给一个「无 checkpointer」的替身（新会话 message_count=0 时按空历史返回）
+    from types import SimpleNamespace
+    client._transport.app.state.engine = SimpleNamespace(_checkpointer=None)
+    db = get_business_async_session()
+    try:
+        svc = await ensure_service_user(db)
+        sid = "mcp-session-id"
+        await SessionRepository(db).create(
+            id=sid, title="[MCP] 测试助手 · 2026-12-14 10:00:00",
+            agent_id="chat", model="", user_id=svc.id, message_count=0,
+        )
+    finally:
+        await db.close()
+    return client, alice_token, bob_token, sid
+
+
+@pytest.mark.asyncio
+async def test_mcp_sessions_are_readable_by_any_logged_in_user(mcp_shared):
+    """别人的 MCP 分析会话：消息与 traces 可读，sidebar 按指名 id 水合时拿得到。"""
+    client, _, bob_token, sid = mcp_shared
+    bob_h = {"Authorization": f"Bearer {bob_token}"}
+
+    messages = await client.get(f"/api/sessions/{sid}/messages", headers=bob_h)
+    assert messages.status_code == 200
+    assert messages.json()["total"] == 0  # 能读（新会话还没有消息），而不是 403
+
+    listing = await client.get(f"/api/sessions?days=30&include_session_id={sid}", headers=bob_h)
+    assert listing.status_code == 200
+    assert any(s["id"] == sid for s in listing.json())
+
+    traces = await client.get(f"/api/sessions/{sid}/messages/none/traces", headers=bob_h)
+    assert traces.status_code == 404  # 消息不存在是 404，不是权限不足
+
+
+@pytest.mark.asyncio
+async def test_mcp_sessions_can_be_continued_via_run_status(mcp_shared):
+    """续聊走的 SSE 通道：run-status 不再对非主人 403（对话的发送走同一道检查）。"""
+    client, _, bob_token, sid = mcp_shared
+    bob_h = {"Authorization": f"Bearer {bob_token}"}
+
+    status = await client.get(f"/api/threads/{sid}/run-status", headers=bob_h)
+    assert status.status_code == 200
+    assert status.json() == {"running": False}
+
+
+@pytest.mark.asyncio
+async def test_mcp_sessions_still_cannot_be_renamed_or_deleted_by_others(mcp_shared):
+    """读与续聊放行，写操作（改名 / 删除）仍然只限本人。"""
+    client, _, bob_token, sid = mcp_shared
+    bob_h = {"Authorization": f"Bearer {bob_token}"}
+
+    rename = await client.put(f"/api/sessions/{sid}", json={"title": "x"}, headers=bob_h)
+    assert rename.status_code == 403
+
+    delete = await client.delete(f"/api/sessions/{sid}", headers=bob_h)
+    assert delete.status_code == 403
+
+
+@pytest.mark.asyncio
+async def test_real_user_sessions_stay_isolated(mcp_shared):
+    """放行只针对 MCP 会话：真人会话之间的隔离不变。"""
+    client, alice_token, bob_token, _ = mcp_shared
+    alice_h = {"Authorization": f"Bearer {alice_token}"}
+    bob_h = {"Authorization": f"Bearer {bob_token}"}
+
+    created = await client.post("/api/sessions", json={"title": "Alice's own"}, headers=alice_h)
+    sid = created.json()["id"]
+
+    messages = await client.get(f"/api/sessions/{sid}/messages", headers=bob_h)
+    assert messages.status_code == 403
+    status = await client.get(f"/api/threads/{sid}/run-status", headers=bob_h)
+    assert status.status_code == 403

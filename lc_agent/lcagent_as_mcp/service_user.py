@@ -21,6 +21,22 @@ def service_username() -> str:
     return str(get_config_value(get_config(), "auth.service_username", DEFAULT_SERVICE_USERNAME))
 
 
+async def mcp_service_user_id(db: AsyncSession) -> str | None:
+    """MCP 服务用户的 id；本实例还没走过 MCP 通道（用户未创建）时为 None。"""
+    result = await db.execute(select(User).where(User.username == service_username()))
+    user = result.scalar_one_or_none()
+    return user.id if user is not None else None
+
+
+async def is_mcp_session_owner(db: AsyncSession, owner_id: str | None) -> bool:
+    """会话归属人是不是 MCP 服务用户——它名下的会话是告警分析网关每次 MCP 调用
+    产生的分析会话，没有真人主人。这类会话对所有登录用户开放只读与续聊
+    （见 routes/sessions.py、sse.py 的访问检查）。"""
+    if not owner_id:
+        return False
+    return owner_id == await mcp_service_user_id(db)
+
+
 async def ensure_service_user(db: AsyncSession) -> User:
     """确保服务用户存在并返回；不存在则自动创建。
 

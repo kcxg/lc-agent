@@ -9,6 +9,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from lc_agent.db.models_auth import User
+from lc_agent.lcagent_as_mcp.service_user import is_mcp_session_owner
 from lc_agent.db.repository import FileChangeRepository, SessionRepository
 from lc_agent.server.auth_middleware import get_current_user
 from lc_agent.server.dependencies import get_db_session, get_engine
@@ -27,12 +28,17 @@ _BASELINES = {
 }
 
 
-def _check_session_access(sess, user: User) -> None:
-    # 会话按账号隔离：admin 也不例外。未配 auth 的单机模式（__anonymous__）保持原样。
+async def _check_session_access(sess, user: User, db: AsyncSession) -> None:
+    """文件变更都是读接口：会话按账号隔离（admin 也不例外），但 MCP 服务用户名下的
+    分析会话没有真人主人，任何登录用户都可读——与 routes/sessions.py 的
+    _check_session_read_access 同一条规则。"""
     if user.id == "__anonymous__":
         return
-    if sess.user_id != user.id:
-        raise HTTPException(status_code=403, detail="权限不足")
+    if sess.user_id == user.id:
+        return
+    if await is_mcp_session_owner(db, sess.user_id):
+        return
+    raise HTTPException(status_code=403, detail="权限不足")
 
 
 def _change_line_counts(change) -> tuple[int, int]:
@@ -532,7 +538,7 @@ async def list_file_changes(
     sess = await repo.get_by_id(session_id)
     if sess is None:
         raise HTTPException(status_code=404, detail="Session not found")
-    _check_session_access(sess, user)
+    _check_session_access(sess, user, db)
 
     fc_repo = FileChangeRepository(db)
     changes = await fc_repo.list_by_session(session_id)
@@ -582,7 +588,7 @@ async def get_file_diff(
     sess = await repo.get_by_id(session_id)
     if sess is None:
         raise HTTPException(status_code=404, detail="Session not found")
-    _check_session_access(sess, user)
+    _check_session_access(sess, user, db)
 
     fc_repo = FileChangeRepository(db)
     all_changes = await fc_repo.list_by_session(session_id)
@@ -630,7 +636,7 @@ async def _get_git_context(session_id: str, user: User, db: AsyncSession, engine
     sess = await repo.get_by_id(session_id)
     if sess is None:
         raise HTTPException(status_code=404, detail="Session not found")
-    _check_session_access(sess, user)
+    _check_session_access(sess, user, db)
     fc_repo = FileChangeRepository(db)
     changes = await fc_repo.list_by_session(session_id)
     if changes:
@@ -747,7 +753,7 @@ async def get_git_file_diff(
     sess = await repo.get_by_id(session_id)
     if sess is None:
         raise HTTPException(status_code=404, detail="Session not found")
-    _check_session_access(sess, user)
+    _check_session_access(sess, user, db)
     git_baseline = _resolve_baseline(sess, file_path, baseline, commit)
     if git_baseline is None:
         return {"available": False, "reason": "无法解析所选 Git 基准"}
