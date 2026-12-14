@@ -9,6 +9,7 @@ const files = {
   main: read('src/main.ts'),
   embedToken: read('src/embedToken.ts'),
   authStore: read('src/stores/auth.ts'),
+  app: read('src/App.vue'),
 }
 
 const failures = []
@@ -44,6 +45,18 @@ expectIncludes('main.ts', files.main, 'window.localStorage')
 // 存储的键要与登录态读取的是同一个，否则取走的 token 没人用
 expectIncludes('embedToken.ts', files.embedToken, "export const TOKEN_KEY = 'token'")
 expectIncludes('auth.ts', files.authStore, "localStorage.getItem('token')")
+
+// 嵌入视图（embed=1）：左右面板按收起起步，且不把这次的不是使用者所选写进偏好
+expectIncludes('embedToken.ts', files.embedToken, 'export function isEmbedView(')
+expectIncludes('embedToken.ts', files.embedToken, "get('embed') === '1'")
+expectIncludes('App.vue', files.app, 'const sidebarCollapsed = ref(isEmbedView())')
+expectIncludes('App.vue', files.app, 'rightCollapsed.value = isEmbedView() || loadRightCollapsed()')
+expectMatch(
+  'App.vue',
+  files.app,
+  /watch\(rightCollapsed, \(v\) => \{\s*if \(isEmbedView\(\)\) return/,
+  '嵌入视图里不应把面板初始收起写进使用者偏好',
+)
 
 // 直接执行取 token 的逻辑，确认各种地址形态都处理对
 let embedToken
@@ -90,6 +103,20 @@ if (embedToken) {
 
   // 取出的 token 是解码后的值
   expectEqual('URL 编码的 token', run('#/c/s-1?token=a%2Bb').token, 'a+b')
+
+  // embed=1 标记：带它才是嵌入视图；token 取走后它留在地址里（isEmbedView 靠它识别）
+  expectEqual('embed=1 识别为嵌入视图', embedToken.isEmbedView('#/c/s-1?token=t&embed=1'), true)
+  expectEqual('embed=0 不是嵌入视图', embedToken.isEmbedView('#/c/s-1?embed=0'), false)
+  expectEqual('没有 embed 参数', embedToken.isEmbedView('#/c/s-1?token=t'), false)
+  expectEqual('没有查询串', embedToken.isEmbedView('#/c/s-1'), false)
+  expectEqual('embed=1 的地址取走 token 后仍是嵌入视图',
+    (() => {
+      let rest = ''
+      embedToken.consumeEmbedToken('#/c/s-1?token=t&embed=1', { setItem: () => {} }, (next) => { rest = next })
+      return embedToken.isEmbedView(rest)
+    })(),
+    true,
+  )
 }
 
 if (failures.length > 0) {

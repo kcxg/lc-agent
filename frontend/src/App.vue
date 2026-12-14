@@ -116,6 +116,7 @@ import AutomationDrawer from '@/components/automation/AutomationDrawer.vue'
 import AdminView from '@/views/AdminView.vue'
 import UsageAdminView from '@/views/UsageAdminView.vue'
 import MyUsageView from '@/views/MyUsageView.vue'
+import { isEmbedView } from '@/embedToken'
 import { useAuthStore } from '@/stores/auth'
 import { useUiStore } from '@/stores/ui'
 
@@ -142,7 +143,7 @@ const automationDrawerRef = ref<InstanceType<typeof AutomationDrawer>>()
 const adminViewRef = ref<InstanceType<typeof AdminView>>()
 const usageAdminViewRef = ref<InstanceType<typeof UsageAdminView>>()
 const myUsageViewRef = ref<InstanceType<typeof MyUsageView>>()
-const sidebarCollapsed = ref(false)
+const sidebarCollapsed = ref(isEmbedView())
 const rightCollapsed = ref(false)
 const mobileLeftOpen = ref(false)
 const mobileRightOpen = ref(false)
@@ -159,8 +160,11 @@ function loadRightCollapsed(): boolean {
     return localStorage.getItem(RIGHT_COLLAPSED_KEY) === '1'
   } catch { return false }
 }
-rightCollapsed.value = loadRightCollapsed()
+// 嵌入视图（网关抽屉、企微点开的跳转）左右面板按收起起步；使用者在界面上的
+// 展开 / 收起照常生效。embed 视图里不写偏好：这边的初始值不是使用者自己选的
+rightCollapsed.value = isEmbedView() || loadRightCollapsed()
 watch(rightCollapsed, (v) => {
+  if (isEmbedView()) return
   try {
     localStorage.setItem(RIGHT_COLLAPSED_KEY, v ? '1' : '0')
   } catch { /* ignore */ }

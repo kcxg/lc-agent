@@ -45,3 +45,17 @@ export function consumeEmbedToken(
   }
   return taken.token
 }
+
+/**
+ * 这次是不是别的系统打开的会话视图（地址 hash 查询串里带 embed=1，例：
+ * #/c/<会话 id>?token=…&embed=1）。网关的嵌入抽屉与企业微信点开的跳转都带它：
+ * 左右面板按收起起步，把空间留给对话本身。只当本次视图的初始状态用——
+ * 不写本地存储，使用者在界面上的展开 / 收起照常生效并按原有方式记住。
+ */
+export function isEmbedView(hash: string = window.location.hash): boolean {
+  const mark = hash.indexOf('?')
+  if (mark < 0) {
+    return false
+  }
+  return new URLSearchParams(hash.slice(mark + 1)).get('embed') === '1'
+}
