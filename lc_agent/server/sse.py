@@ -145,8 +145,8 @@ async def _authenticate_sse(request: Request):
     if auth_service is None:
         return None  # Auth not configured, allow all (backward compat)
 
-    from lc_agent.server.auth_middleware import _extract_token
-    token = _extract_token(request)
+    from lc_agent.server.auth_middleware import extract_token
+    token = extract_token(request)
     if not token:
         return None
 
